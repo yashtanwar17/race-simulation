@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bike Sim.</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom CSS for aesthetics and font */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #1f2937; /* Dark background */
+        }
+        #gameContainer {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            background-color: #374151; /* Card background */
+            border-radius: 12px;
+            box-shadow: 0 10px 20px rgba(0, 0, 0, 0.5);
+            margin: 20px auto;
+            max-width: 90%;
+        }
+        #gameCanvas {
+            border: 6px solid #4b5563;
+            background-color: #0c4a6e; /* Dark blue/green infield */
+            border-radius: 8px;
+        }
+        #startButton {
+            transition: transform 0.1s, box-shadow 0.1s;
+        }
+        #startButton:active {
+            transform: scale(0.98);
+            box-shadow: none;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center">
+
+    <div id="gameContainer">
+        <div id="info" class="text-lg text-yellow-400 mb-4 font-semibold">Race Status: Ready to start!</div>
+        <canvas id="gameCanvas" width="600" height="400"></canvas>
+        <button id="startButton" class="mt-6 bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-6 rounded-lg shadow-lg">
+            Start Race
+        </button>
+    </div>
+
+    <script>
+        // Global access to Canvas elements and context
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const infoDisplay = document.getElementById('info');
+        const startButton = document.getElementById('startButton');
+
+        // Game constants
+        const NUM_RACERS = 5;
+        const RACER_RADIUS = 8;
+        const TRACK_WIDTH = 50;
+        const MAX_SPEED = 2.5;
+        const MIN_SPEED = 1.0;
+        const LAP_COUNT_TARGET = 3;
+
+        let racers = [];
+        let raceActive = false;
+        let animationFrameId;
+        let startTime;
+        let rankUpdateInterval;
+
+        // --- Track Definition (Curved Path) ---
+        // Defines the center line of the track using waypoints.
+        const trackPoints = [
+            { x: 100, y: 300 }, // Start/Finish
+            { x: 100, y: 100 },
+            { x: 300, y: 50 },
+            { x: 500, y: 100 },
+            { x: 500, y: 300 },
+            { x: 300, y: 350 },
+            { x: 100, y: 300 } // Back to start
+        ];
+
+        // Utility function to calculate the distance between two points
+        function distance(p1, p2) {
+            return Math.sqrt(Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2));
+        }
+
+        // --- Initialization ---
+     function initRacers() {
+    // Modified: Use an array of objects to map hex codes to names
+    const colorData = [
+        { hex: '#FF0000', name: 'Red' }, 
+        { hex: '#007FFF', name: 'Blue' }, 
+        { hex: '#3CB371', name: 'Green' }, 
+        { hex: '#FFD700', name: 'Gold' }, 
+        { hex: '#8A2BE2', name: 'Violet' }
+    ];
+
+    racers = [];
+    for (let i = 0; i < NUM_RACERS; i++) {
+        const colorInfo = colorData[i % colorData.length];
+
+        racers.push({
+            color: colorInfo.hex,
+            name: colorInfo.name, // MODIFICATION: Uses the color name
+            x: trackPoints[0].x,
+            // Staggered start position perpendicular to the start line
+            y: trackPoints[0].y + (i - (NUM_RACERS - 1) / 2) * (RACER_RADIUS * 3), 
+            speed: MIN_SPEED + Math.random() * (MAX_SPEED - MIN_SPEED) / 2,
+            trackIndex: 0, 
+            segmentDistance: 0,
+            laps: 0,
+            rank: i + 1,
+            finished: false
+        });
+    }
+}
+
+        // --- Drawing on Canvas ---
+
+        function drawTrack() {
+            // Draw the track surface
+            ctx.strokeStyle = '#a0522d'; // Sienna/Brown for track surface
+            ctx.lineWidth = TRACK_WIDTH;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+
+            ctx.beginPath();
+            ctx.moveTo(trackPoints[0].x, trackPoints[0].y);
+            for (let i = 1; i < trackPoints.length; i++) {
+                ctx.lineTo(trackPoints[i].x, trackPoints[i].y);
+            }
+            ctx.stroke();
+
+            // Draw the boundaries (white lines for visibility)
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Draw the start/finish line (checkered pattern)
+            const p1 = trackPoints[0];
+            const p2 = trackPoints[1];
+            const dx = p2.x - p1.x;
+            const dy = p2.y - p1.y;
+            const len = distance(p1, p2);
+            const nx = -dy / len; // Normal vector components
+            const ny = dx / len;
+
+            const startX1 = p1.x + nx * TRACK_WIDTH / 2;
+            const startY1 = p1.y + ny * TRACK_WIDTH / 2;
+            const startX2 = p1.x - nx * TRACK_WIDTH / 2;
+            const startY2 = p1.y - ny * TRACK_WIDTH / 2;
+
+            const checkeredSize = 5;
+            const segments = Math.floor(TRACK_WIDTH / checkeredSize);
+
+            for (let i = 0; i < segments; i++) {
+                const ratio = i / (segments - 1);
+                const ratioNext = (i + 1) / (segments - 1);
+
+                const segX1 = startX1 + (startX2 - startX1) * ratio;
+                const segY1 = startY1 + (startY2 - startY1) * ratio;
+                const segX2 = startX1 + (startX2 - startX1) * ratioNext;
+                const segY2 = startY1 + (startY2 - startY1) * ratioNext;
+                
+                // Draw checkered pattern
+                ctx.fillStyle = (i % 2 === 0) ? '#000000' : '#FFFFFF';
+                ctx.fillRect(segX1 - checkeredSize / 2, segY1 - checkeredSize / 2, checkeredSize, checkeredSize);
+            }
+        }
+
+        function drawRacers() {
+            racers.forEach(r => {
+                // Draw the bike (circle)
+                ctx.fillStyle = r.color;
+                ctx.beginPath();
+                ctx.arc(r.x, r.y, RACER_RADIUS, 0, Math.PI * 2);
+                ctx.shadowColor = r.color;
+                ctx.shadowBlur = 10;
+                ctx.fill();
+                ctx.shadowBlur = 0; // Reset shadow
+
+                // Draw the rank number on top of the bike
+                ctx.fillStyle = '#1f2937';
+                ctx.font = 'bold 10px Inter';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(r.rank, r.x, r.y);
+            });
+        }
+
+        // --- Game Logic ---
+
+        function updateRacers() {
+            let raceFinished = false;
+
+            racers.forEach(r => {
+                if (r.finished) return;
+
+                // 1. Random Speed Change (Simulating performance variation)
+                // Randomly perturb the speed slightly each frame to create variation
+                const speedChange = (Math.random() - 0.5) * 0.15; // +/- 0.075 change
+                r.speed = Math.max(MIN_SPEED, Math.min(MAX_SPEED, r.speed + speedChange));
+
+                // 2. Movement
+                const currentSegment = trackPoints[r.trackIndex];
+                const nextIndex = (r.trackIndex + 1) % trackPoints.length;
+                const nextSegment = trackPoints[nextIndex];
+                const segmentLength = distance(currentSegment, nextSegment);
+
+                // Calculate normalized direction vector
+                const dx = nextSegment.x - currentSegment.x;
+                const dy = nextSegment.y - currentSegment.y;
+                const dirX = dx / segmentLength;
+                const dirY = dy / segmentLength;
+
+                const moveAmount = r.speed;
+
+                r.segmentDistance += moveAmount;
+
+                // 3. Position Update and Lap Check
+                if (r.segmentDistance >= segmentLength) {
+                    // Move to the next segment
+                    const excess = r.segmentDistance - segmentLength;
+                    r.trackIndex = nextIndex;
+                    r.segmentDistance = excess;
+
+                    // Check for lap completion (passed the start/finish line)
+                    if (r.trackIndex === 0) {
+                        r.laps++;
+                        
+                        // Check for win condition
+                        if (r.laps >= LAP_COUNT_TARGET) {
+                            r.finished = true;
+                            // This frame might be the finishing one, so flag the race finished
+                            raceFinished = true;
+                        }
+                    }
+
+                    // Recalculate position on the *new* segment
+                    const newCurrent = trackPoints[r.trackIndex];
+                    const newNext = trackPoints[(r.trackIndex + 1) % trackPoints.length];
+                    const newSegmentLength = distance(newCurrent, newNext);
+                    const newDx = newNext.x - newCurrent.x;
+                    const newDy = newNext.y - newCurrent.y;
+                    const newDirX = newDx / newSegmentLength;
+                    const newDirY = newDy / newSegmentLength;
+
+                    r.x = newCurrent.x + newDirX * r.segmentDistance;
+                    r.y = newCurrent.y + newDirY * r.segmentDistance;
+
+                } else {
+                    // Continue on the current segment
+                    r.x = currentSegment.x + dirX * r.segmentDistance;
+                    r.y = currentSegment.y + dirY * r.segmentDistance;
+                }
+            });
+
+            // 4. Ranking
+            racers.sort((a, b) => {
+                // Prioritize finished racers (lower rank = better)
+                if (a.finished !== b.finished) return a.finished ? -1 : 1; 
+
+                // If not finished, sort by Laps (desc), then Track Index (desc), then Segment Distance (desc)
+                if (a.laps !== b.laps) return b.laps - a.laps;
+                if (a.trackIndex !== b.trackIndex) return b.trackIndex - a.trackIndex;
+                return b.segmentDistance - a.segmentDistance;
+            });
+
+            // Assign ranks
+            racers.forEach((r, index) => r.rank = index + 1);
+
+            return raceFinished;
+        }
+
+        // Updates the text information display
+        function updateInfoDisplay() {
+            const leader = racers.find(r => !r.finished) || racers[0];
+            const finishedRacers = racers.filter(r => r.finished);
+
+            let statusText = '';
+
+            if (finishedRacers.length === NUM_RACERS) {
+                // All finished
+                statusText = `**Race Over!** Winner: ${racers[0].name} `;
+            } else if (finishedRacers.length > 0) {
+                // Mid-race with finishers
+                 statusText = `**${racers[0].name}** (R${racers[0].rank}) | Lap ${racers[0].laps+1}/${LAP_COUNT_TARGET} | ${finishedRacers.length} Finished!`;
+            } else if (raceActive) {
+                // Active race
+                statusText = `**${leader.name}** (R${leader.rank}) | Lap ${leader.laps+1}/${LAP_COUNT_TARGET} | Speed: ${leader.speed.toFixed(2)}`;
+            } else {
+                statusText = `Ready to start.`;
+            }
+
+            // Simple HTML formatting for color/bolding
+            infoDisplay.innerHTML = statusText
+                .replace(/\*\*(.*?)\*\*/g, '<span style="color:yellow;">$1</span>')
+                .replace(/R(\d+)/g, 'Rank $1');
+        }
+
+        // --- Main Animation Loop ---
+
+        function gameLoop() {
+            // Clear the canvas
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Draw
+            drawTrack();
+            drawRacers();
+
+            // Update
+            if (raceActive) {
+                const finished = updateRacers();
+                if (finished) {
+                    // Check if *all* racers are finished before ending the loop
+                    if (racers.every(r => r.finished)) {
+                        endRace();
+                        return;
+                    }
+                }
+            }
+            
+            // Loop
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        function endRace() {
+            raceActive = false;
+            cancelAnimationFrame(animationFrameId);
+            clearInterval(rankUpdateInterval);
+            updateInfoDisplay(); // Final status update
+            startButton.textContent = 'Race Again';
+            startButton.disabled = false;
+        }
+
+        function startRace() {
+            if (animationFrameId) cancelAnimationFrame(animationFrameId);
+            if (rankUpdateInterval) clearInterval(rankUpdateInterval);
+
+            initRacers();
+            raceActive = true;
+            startButton.disabled = true;
+            startButton.textContent = 'Racing...';
+            startTime = Date.now();
+            
+            // Update the display information periodically (every 100ms)
+            rankUpdateInterval = setInterval(updateInfoDisplay, 100); 
+
+            gameLoop(); // Start the main loop
+        }
+
+        // Initial setup and drawing
+        initRacers();
+        updateInfoDisplay();
+        drawTrack();
+        drawRacers();
+
+        // Event Listener
+        startButton.addEventListener('click', startRace);
+
+    </script>
+</body>
+</html>
